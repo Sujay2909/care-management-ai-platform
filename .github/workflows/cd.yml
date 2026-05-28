@@ -1,0 +1,64 @@
+name: CD — Deploy to EKS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: staging
+        type: choice
+        options: [staging, production]
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER: care-platform-eks
+  NAMESPACE: care-platform
+  IMAGE: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+
+jobs:
+  deploy:
+    name: Deploy to ${{ github.event.inputs.environment || 'staging' }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+
+      - name: Set image in deployment
+        run: |
+          kubectl set image deployment/care-mgmt-api \
+            api=${{ env.IMAGE }} \
+            -n ${{ env.NAMESPACE }}
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/care-mgmt-api \
+            -n ${{ env.NAMESPACE }} \
+            --timeout=300s
+
+      - name: Smoke test
+        run: |
+          SERVICE_URL=$(kubectl get svc care-mgmt-api-svc \
+            -n ${{ env.NAMESPACE }} \
+            -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          curl -f "http://${SERVICE_URL}/health" || exit 1
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "::error::Deployment failed — rolling back"
+          kubectl rollout undo deployment/care-mgmt-api -n ${{ env.NAMESPACE }}

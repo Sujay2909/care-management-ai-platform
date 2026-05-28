@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: care-mgmt-api-svc
+  namespace: care-platform
+  labels:
+    app: care-mgmt-api
+spec:
+  selector:
+    app: care-mgmt-api
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8000
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: care-mgmt-ingress
+  namespace: care-platform
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.care-platform.internal
+      secretName: care-mgmt-tls
+  rules:
+    - host: api.care-platform.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: care-mgmt-api-svc
+                port:
+                  number: 80
